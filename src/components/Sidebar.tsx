@@ -109,8 +109,8 @@ export function Sidebar() {
   const cancelChangePassword = () => setChangingPassword(false);
   const submitChangePassword = async () => {
     setPwError(null);
-    if (newPw.trim().length < 6) {
-      setPwError('Yeni parola en az 6 karakter olmalı.');
+    if (newPw.trim().length < 10) {
+      setPwError('Yeni parola en az 10 karakter olmalı.');
       return;
     }
     if (newPw !== confirmPw) {
@@ -387,7 +387,7 @@ export function Sidebar() {
               type="password"
               value={newPw}
               onChange={(e) => setNewPw(e.target.value)}
-              placeholder="Yeni parola (en az 6 karakter)"
+              placeholder="Yeni parola (en az 10 karakter)"
               autoComplete="new-password"
               style={{
                 padding: '7px 9px',

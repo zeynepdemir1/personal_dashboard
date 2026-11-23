@@ -55,6 +55,18 @@ const server = http.createServer((req, res) => {
 
   setCorsHeaders(req, res);
 
+  // Uygulama yalnızca bu iki uç noktayı kullanıyor. Ollama'nın geri kalanı
+  // (/api/pull, /api/delete, /api/create, /api/push ...) bilgisayardaki
+  // modelleri indirip silebildiği için röleden HİÇ geçirilmiyor — zdemir.tech
+  // bir gün XSS gibi bir açıkla ele geçirilse bile zarar bu ikisiyle sınırlı.
+  const pathname = (req.url || '').split('?')[0];
+  const ALLOWED = { '/api/tags': 'GET', '/api/generate': 'POST' };
+  if (req.method !== 'OPTIONS' && ALLOWED[pathname] !== req.method) {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'endpoint not allowed' }));
+    return;
+  }
+
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
     res.end();

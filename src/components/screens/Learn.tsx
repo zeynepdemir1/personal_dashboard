@@ -4,6 +4,7 @@ import { colors, fonts } from '../../lib/theme';
 import { SEED_LEARN_ENTRIES } from '../../lib/learn';
 import { compressImage } from '../../lib/image';
 import { uploadImage } from '../../lib/upload';
+import { sanitizeHtml } from '../../lib/sanitizeHtml';
 
 // PLAN.md Aşama 24/25: "Bir Şey Öğrendim" girişlerine kalın/italik/liste
 // biçimlendirmesi ve gömülü resim (Cloudinary) eklendi. `document.
@@ -161,7 +162,7 @@ function LearnEditorForm({
   useEffect(() => {
     if (initializedRef.current) return;
     initializedRef.current = true;
-    if (initialHtml && editorRef.current) editorRef.current.innerHTML = initialHtml;
+    if (initialHtml && editorRef.current) editorRef.current.innerHTML = sanitizeHtml(initialHtml);
   }, [initialHtml, editorRef]);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -430,7 +431,7 @@ export function Learn() {
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: '68ch' }}>
               {article.bodyHtml ? (
-                <div className="learn-rich-content" dangerouslySetInnerHTML={{ __html: article.bodyHtml }} />
+                <div className="learn-rich-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(article.bodyHtml) }} />
               ) : (
                 article.body.map((p, i) => (
                   <p key={i} style={{ margin: 0, fontFamily: fonts.serif, fontSize: 17.5, lineHeight: 1.72, color: colors.ink, textWrap: 'pretty' }}>

@@ -130,21 +130,45 @@ const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 gün
 // route içinde var.
 const CRON_ONLY_PATHS = new Set(['/api/notify/daily', '/api/discover/scan']);
 
-function signSession(expiresAt) {
+// GÜVENLİK: imza anahtarına AKTİF PAROLANIN özeti de katılıyor. Böylece
+// parola değiştirildiği (veya "Şifremi unuttum" sonrası yenilendiği) anda,
+// eski parolayla açılmış TÜM oturumlar (ör. çalınmış bir çerez, başka bir
+// cihazda açık kalmış oturum) kendiliğinden geçersiz oluyor. Eskiden çerez
+// 30 gün boyunca parola değişse bile geçerli kalıyordu.
+// Her istekte Redis'e gitmemek için aktif parola kısa süre bellekte tutuluyor.
+let passwordCache = { value: null, at: 0 };
+const PASSWORD_CACHE_MS = 30 * 1000;
+async function getActivePasswordCached() {
+  if (passwordCache.value && Date.now() - passwordCache.at < PASSWORD_CACHE_MS) return passwordCache.value;
+  const value = await getActivePassword();
+  passwordCache = { value, at: Date.now() };
+  return value;
+}
+
+function sessionKey(activePassword) {
+  const pwDigest = createHash('sha256').update(String(activePassword)).digest('hex');
+  return `${SESSION_SECRET}:${pwDigest}`;
+}
+
+function signSession(expiresAt, activePassword) {
   const payload = String(expiresAt);
-  const sig = createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+  const sig = createHmac('sha256', sessionKey(activePassword)).update(payload).digest('hex');
   return `${payload}.${sig}`;
 }
 
-function verifySession(token) {
+function verifySession(token, activePassword) {
   if (!token || typeof token !== 'string') return false;
   const dot = token.indexOf('.');
   if (dot === -1) return false;
   const payload = token.slice(0, dot);
   const sig = token.slice(dot + 1);
-  const expectedSig = createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+  const expectedSig = createHmac('sha256', sessionKey(activePassword)).update(payload).digest('hex');
   if (sig.length !== expectedSig.length) return false;
-  if (!timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expectedSig, 'hex'))) return false;
+  const sigBuf = Buffer.from(sig, 'hex');
+  const expectedBuf = Buffer.from(expectedSig, 'hex');
+  // Hex olmayan karakterler daha kısa bir buffer üretir; timingSafeEqual
+  // farklı uzunlukta fırlatıp isteği 500'e düşürmesin.
+  if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) return false;
   const expiresAt = Number(payload);
   return Number.isFinite(expiresAt) && expiresAt > Date.now();
 }
@@ -156,7 +180,13 @@ function parseCookies(req) {
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
     if (eq === -1) continue;
-    out[part.slice(0, eq).trim()] = decodeURIComponent(part.slice(eq + 1).trim());
+    // Bozuk yüzde kodlaması (ör. "%E0%A4%A") decodeURIComponent'i
+    // fırlatıp isteği 500'e düşürmesin — o çerezi yok say.
+    try {
+      out[part.slice(0, eq).trim()] = decodeURIComponent(part.slice(eq + 1).trim());
+    } catch {
+      // geçersiz çerez değeri
+    }
   }
   return out;
 }
@@ -256,7 +286,9 @@ if (forgotBtn) {
 // şeklinde AÇIK kalmaz — rate limiter'ın kendisi çalışmıyorsa parolayı
 // hiç kontrol etmemek, onu korumasız bırakmaktan daha güvenlidir.
 const LOGIN_MAX_ATTEMPTS = 5;
-const LOGIN_LOCKOUT_MS = 60 * 1000;
+// 5 yanlış denemede 15 dakika kilit (eskiden 1 dk idi: IP başına günde
+// ~7000 deneme yapılabiliyordu, şimdi ~480).
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
 
 // Canlıda `trust proxy` ayarının gerçekten doğru IP'yi çözdüğünü
 // (Render loglarından) sonradan doğrulayabilmek için her giriş
@@ -378,6 +410,10 @@ app.use((_req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
+  // Tarayıcı siteye bir kez HTTPS ile girdikten sonra 1 yıl boyunca asla
+  // düz HTTP denemesin (ortadaki adam / SSL-strip saldırısına karşı).
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 });
 
@@ -422,7 +458,7 @@ app.use(
   }),
 );
 
-app.use((req, res, next) => {
+app.use(async (req, res, next) => {
   if (!AUTH_CONFIGURED) {
     next();
     return;
@@ -432,7 +468,7 @@ app.use((req, res, next) => {
     return;
   }
   const cookies = parseCookies(req);
-  if (verifySession(cookies[SESSION_COOKIE])) {
+  if (verifySession(cookies[SESSION_COOKIE], await getActivePasswordCached())) {
     next();
     return;
   }
@@ -475,7 +511,7 @@ app.post('/api/login', express.json(), async (req, res) => {
     return;
   }
   const expiresAt = Date.now() + SESSION_MAX_AGE_MS;
-  res.cookie(SESSION_COOKIE, signSession(expiresAt), {
+  res.cookie(SESSION_COOKIE, signSession(expiresAt, activePassword), {
     httpOnly: true,
     // NODE_ENV'e güvenmiyoruz — Render bunu her zaman 'production' olarak
     // ayarlamayabilir. Bunun yerine `trust proxy` sayesinde Express'in
@@ -502,6 +538,8 @@ app.post('/api/login', express.json(), async (req, res) => {
 // engelleniyor.
 const forgotPasswordAttempts = new Map(); // ip -> son gönderim zamanı
 const FORGOT_PASSWORD_COOLDOWN_MS = 5 * 60 * 1000;
+const FORGOT_PASSWORD_GLOBAL_COOLDOWN_MS = 60 * 1000;
+let lastForgotPasswordGlobal = 0;
 
 app.post('/api/forgot-password', async (req, res) => {
   if (!AUTH_CONFIGURED) {
@@ -515,11 +553,16 @@ app.post('/api/forgot-password', async (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const last = forgotPasswordAttempts.get(ip) || 0;
   const now = Date.now();
-  if (now - last < FORGOT_PASSWORD_COOLDOWN_MS) {
+  // IP başına soğumaya ek olarak GLOBAL bir soğuma: saldırgan IP değiştirerek
+  // Telegram'ı mesaj yağmuruna tutamasın.
+  if (now - last < FORGOT_PASSWORD_COOLDOWN_MS || now - lastForgotPasswordGlobal < FORGOT_PASSWORD_GLOBAL_COOLDOWN_MS) {
     res.status(429).json({ error: 'too soon' });
     return;
   }
+  // Map sınırsız büyümesin (çok sayıda farklı IP ile bellek şişirme).
+  if (forgotPasswordAttempts.size > 1000) forgotPasswordAttempts.clear();
   forgotPasswordAttempts.set(ip, now);
+  lastForgotPasswordGlobal = now;
   try {
     const activePassword = await getActivePassword();
     await sendTelegramMessage(
@@ -551,7 +594,7 @@ app.post('/api/change-password', express.json(), async (req, res) => {
     return;
   }
   const trimmedNew = newPassword.trim();
-  if (trimmedNew.length < 6) {
+  if (trimmedNew.length < 10) {
     res.status(400).json({ error: 'new password too short' });
     return;
   }
@@ -566,6 +609,17 @@ app.post('/api/change-password', express.json(), async (req, res) => {
   }
   try {
     await redis('SET', 'auth:password', trimmedNew);
+    passwordCache = { value: trimmedNew, at: Date.now() };
+    // Diğer tüm oturumlar artık geçersiz (bkz. sessionKey); parolayı
+    // değiştiren bu oturum açık kalsın diye çerezi yeni parolayla yenile.
+    const expiresAt = Date.now() + SESSION_MAX_AGE_MS;
+    res.cookie(SESSION_COOKIE, signSession(expiresAt, trimmedNew), {
+      httpOnly: true,
+      secure: req.secure,
+      sameSite: 'lax',
+      maxAge: SESSION_MAX_AGE_MS,
+      path: '/',
+    });
     res.json({ ok: true });
   } catch (err) {
     console.error('[server] Parola değiştirilemedi:', err);
