@@ -357,12 +357,10 @@ Telegram/SerpApi için sunucu tarafı vekil (proxy) görevi görüyor.
   ayarından eklenip, alan adı sağlayıcısında (ör. bir DNS panelinde)
   belirtilen CNAME/A kaydı girilerek bağlandı — DNS doğrulaması birkaç
   saat sürebiliyor.
-- Üç **GitHub Actions** workflow'u (`.github/workflows/`) production
+- İki **GitHub Actions** workflow'u (`.github/workflows/`) production
   sunucusundaki zamanlanmış görevleri tetikliyor: günlük Telegram
-  bildirimi, haftalık Program Keşfi taraması ve Render'ı uykuya
-  düşürmeyen 10 dakikalık keep-alive ping'i. İlk ikisinin çalışması için
-  GitHub repo secrets'a `CRON_SECRET` ve `APP_URL` eklenmesi gerekiyor;
-  keep-alive sadece `APP_URL`'i kullanır.
+  bildirimi ve haftalık Program Keşfi taraması. Çalışmaları için GitHub
+  repo secrets'a `CRON_SECRET` ve `APP_URL` eklenmesi gerekiyor.
 
 ## Sınırlamalar / Bilinen Kısıtlar
 
@@ -379,12 +377,13 @@ Telegram/SerpApi için sunucu tarafı vekil (proxy) görevi görüyor.
   otomatik işlenir.
 - **Render'ın ücretsiz planı boşta kalınca uyur** — bir süre trafik
   almayan servis "uykuya" geçer ve uyanırken kendi markalı bir ekran
-  gösterir. Bunu tamamen ortadan kaldırmak için bir GitHub Actions
-  workflow'u (`keep-alive.yml`) her 10 dakikada bir siteye hafif bir
-  istek atıp servisi hiç uyutmuyor. Bu workflow bir sebeple çalışmazsa
-  (ör. GitHub Actions kesintisi) site yine de uyuyabilir — GitHub
-  Actions workflow'ları bu yüzden ayrıca yüksek timeout + retry ile
-  yazıldı.
+  gösterir. Bunu önlemek için harici bir zamanlayıcı (cron-job.org) her
+  10 dakikada bir sitenin köküne hafif bir GET isteği atıyor. Eskiden bu
+  iş `keep-alive.yml` adlı bir GitHub Actions workflow'u ile yapılıyordu,
+  ama GitHub sık zamanlanmış işleri saatlerce geciktirdiği için site yine
+  uyuyordu; workflow bu yüzden kaldırıldı. Harici zamanlayıcı çalışmazsa
+  site yine uyuyabilir — Telegram ve Program Keşfi workflow'ları bu
+  yüzden yüksek timeout + retry ile yazıldı.
 - **Google Calendar entegrasyonu tek yönlü (salt-okunur)** — uygulamadan
   Google Calendar'a not/ders eklenemez, sadece Google Calendar'daki
   etkinlikler uygulamada görüntülenir.
